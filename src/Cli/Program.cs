@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Cli.Notifications;
 using Core;
 using Core.Abstractions;
+using Core.Configuration;
 using Core.Domain;
 using Core.Dto;
 using Core.Events;
@@ -15,18 +17,57 @@ using Core.Import;
 using Core.Reports;
 using Core.Services;
 using Core.Storage;
+using Microsoft.Extensions.Configuration;
 
 const int ScarceThreshold = 3;
+
+var envName = Environment.GetEnvironmentVariable("CROSSAPP_ENVIRONMENT") ?? "Development";
+var config = new ConfigurationBuilder()
+    .SetBasePath(AppContext.BaseDirectory)
+    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
+    .AddJsonFile($"appsettings.{envName}.json", optional: true)
+    .AddUserSecrets(Assembly.GetExecutingAssembly(), optional: true)
+    .AddEnvironmentVariables(prefix: "CROSSAPP_")
+    .AddCommandLine(args.Where(a => a.StartsWith("--") && a.Contains(':')).ToArray())
+    .Build();
+
+var options = config.Get<AppOptions>() ?? new AppOptions();
+var legacy = Environment.GetEnvironmentVariable("CROSSAPP_DATA_PATH");
+var storage = new StorageOptions
+{
+    DataPath = string.IsNullOrWhiteSpace(legacy) ? options.Storage.DataPath : legacy,
+    FileName = options.Storage.FileName
+};
+
+var dataFile = storage.ResolveFullPath(AppContext.BaseDirectory);
+var apiKey = config["Integration:ApiKey"];
+var loanDays = options.Library.LoanDays;
+
+Console.WriteLine($"Файл даних : {dataFile}");
+Console.WriteLine(apiKey is null ? "ApiKey: не заданий" : $"ApiKey: присутній, довжина {apiKey.Length}");
+Console.WriteLine($"Профіль    : {envName}; лог: {options.Logging.MinimumLevel}; термін видачі: {loanDays} дн.");
 
 bool empty = args.Contains("--empty");
 IReadOnlyList<Book> books = empty ? [] : SampleData.Books();
 IReadOnlyList<Loan> loans = empty ? [] : SampleData.Loans(DateTime.Today);
 IReadOnlyList<ReaderDto> readers = empty ? [] : SampleData.Readers();
 
-var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "report-top";
+var command = args.FirstOrDefault(a => !a.StartsWith("--") && !a.Contains('=')) ?? "export";
 
 switch (command)
 {
+    case "export":
+        RunExport(dataFile, books);
+        break;
+    case "import":
+        await RunImportAsync(args, dataFile);
+        break;
+    case "import-stream":
+        await RunImportStreamAsync(args);
+        break;
+    case "config":
+        PrintConfig(options, storage, dataFile, envName, apiKey);
+        break;
     case "report-top":
         Console.WriteLine("Топ-5 читачів за кількістю видач:");
         PrintReaders(ReportService.TopReaders(loans, 5));
@@ -75,26 +116,64 @@ switch (command)
             Console.WriteLine($" {r.Variant,-34} рядків: {r.Rows,6} час: {r.Milliseconds,8:F2} мс");
         break;
     case "events":
-        RunEventsDemo(args);
-        break;
-    case "import":
-        await RunImportAsync(args);
-        break;
-    case "import-stream":
-        await RunImportStreamAsync(args);
+        RunEventsDemo(args, loanDays);
         break;
     default:
+        Console.WriteLine("export | import [шлях] | config");
         Console.WriteLine("report-top | report-books | report-low | report-overdue | report-groups | report-sum | report-demo");
         Console.WriteLine("report-readers | report-query | report-bench | events");
-        Console.WriteLine("import [шлях] [--timeout-ms=N]  (асинхронний імпорт, Ctrl+C скасовує)");
-        Console.WriteLine("import-stream [шлях] [--timeout-ms=N] [--user-timeout-ms=N]  (IAsyncEnumerable + IProgress + зв'язані токени)");
-        Console.WriteLine("прапорці: --empty (порожнє джерело), --file (файлове сховище для events)");
+        Console.WriteLine("import-stream [шлях] [--timeout-ms=N] [--user-timeout-ms=N]");
+        Console.WriteLine("прапорці: --empty, --file, --Storage:DataPath=tmp");
         break;
 }
 
-static async Task RunImportAsync(string[] args)
+static void RunExport(string dataFile, IReadOnlyList<Book> seed)
 {
-    var path = args.Where(a => !a.StartsWith("--")).Skip(1).FirstOrDefault() ?? "data/sample.json";
+    try
+    {
+        var catalog = new CatalogService(new FileCatalogStore(dataFile));
+        var count = catalog.Export(seed.Take(3));
+        Console.WriteLine($"Експортовано {count} записи.");
+    }
+    catch (DomainException ex)
+    {
+        Console.WriteLine($"Дані відхилено: {ex.Message}");
+    }
+}
+
+static void PrintConfig(AppOptions options, StorageOptions storage, string dataFile, string envName, string? apiKey)
+{
+    Console.WriteLine($"EnvironmentName : {options.EnvironmentName} (активний профіль: {envName})");
+    Console.WriteLine($"Storage:DataPath : {storage.DataPath}");
+    Console.WriteLine($"Storage:FileName : {storage.FileName}");
+    Console.WriteLine($"Library:LoanDays : {options.Library.LoanDays}");
+    Console.WriteLine($"Logging:MinimumLevel : {options.Logging.MinimumLevel}");
+    Console.WriteLine($"Resolved path    : {dataFile}");
+    Console.WriteLine($"BaseDirectory    : {AppContext.BaseDirectory}");
+    Console.WriteLine($"CurrentDirectory : {Environment.CurrentDirectory}");
+    Console.WriteLine(apiKey is null ? "Integration:ApiKey : не заданий" : "Integration:ApiKey : присутній (значення не друкується)");
+}
+
+static async Task RunImportAsync(string[] args, string dataFile)
+{
+    var path = args.Where(a => !a.StartsWith("--") && !a.Contains('=')).Skip(1).FirstOrDefault() ?? dataFile;
+
+    if (string.Equals(path, dataFile, StringComparison.Ordinal))
+    {
+        try
+        {
+            var catalog = new CatalogService(new FileCatalogStore(dataFile));
+            var items = catalog.List();
+            Console.WriteLine(items.Count == 0
+                ? "Каталог порожній (зробіть export або вкажіть шлях до JSON)."
+                : $"Імпортовано записів: {items.Count}");
+            foreach (var book in items)
+                Console.WriteLine($" {book}");
+        }
+        catch (DomainException ex) { Console.WriteLine($"Дані відхилено: {ex.Message}"); }
+        catch (FileNotFoundException) { Console.WriteLine($"Файл не знайдено: {path}"); }
+        return;
+    }
 
     var service = new LendingService(new InMemoryBookStore());
     var events = 0;
@@ -122,22 +201,19 @@ static async Task RunImportAsync(string[] args)
 
 static async Task RunImportStreamAsync(string[] args)
 {
-    var path = args.Where(a => !a.StartsWith("--")).Skip(1).FirstOrDefault() ?? "data/sample.json";
+    var path = args.Where(a => !a.StartsWith("--") && !a.Contains('=')).Skip(1).FirstOrDefault() ?? "data/sample.json";
 
     var service = new LendingService(new InMemoryBookStore());
 
-    // Токен від Ctrl+C
     using var userCts = new CancellationTokenSource();
     ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; userCts.Cancel(); };
     Console.CancelKeyPress += onCancel;
 
-    // Таймаут від --user-timeout-ms (якщо задано)
     using var timeoutCts = new CancellationTokenSource();
     var timeoutArg = args.FirstOrDefault(a => a.StartsWith("--user-timeout-ms="));
     if (timeoutArg is not null && int.TryParse(timeoutArg["--user-timeout-ms=".Length..], out var ms))
         timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(ms));
 
-    // Зв'язаний токен: спрацьовує від будь-якого з двох джерел
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(userCts.Token, timeoutCts.Token);
 
     var progress = new Progress<int>(n => Console.Write($"\r  імпортовано: {n} записів..."));
@@ -193,11 +269,11 @@ static void PrintActivity(IReadOnlyList<ReaderActivity> lines)
         Console.WriteLine($" {l.ReaderId,-6} {l.FullName,-22} видач: {l.TotalLoans,3} на руках: {l.ActiveLoans,2}");
 }
 
-static void RunEventsDemo(string[] args)
+static void RunEventsDemo(string[] args, int loanDays)
 {
     IBookStore store = StoreFactory.Create(args);
     var service = new LendingService(store);
-    Console.WriteLine($"Сховище: {store.GetType().Name}\n");
+    Console.WriteLine($"Сховище: {store.GetType().Name}; термін видачі з конфігурації: {loanDays} дн.\n");
 
     var logPath = Path.Combine(AppContext.BaseDirectory, "logs", "app.log");
     Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
@@ -224,7 +300,7 @@ static void RunEventsDemo(string[] args)
 
     Console.WriteLine("=== Операції з двома підписниками ===");
     var created = service.AddBook("978-0451524935");
-    service.IssueCopy(created.Id, "R-101");
+    service.IssueCopy(created.Id, "R-101", loanDays: loanDays);
     Console.WriteLine($"Подій отримано: {changes}\n");
 
     Console.WriteLine("=== Відписка від OnLibraryChanged та тиха операція ===");
@@ -256,7 +332,7 @@ static void RunEventsDemo(string[] args)
     INotificationSink consoleSink = new ConsoleSink();
     var serviceWithSink = new LendingService(store, consoleSink);
     var bookWithSink = serviceWithSink.AddBook("978-0132350884");
-    serviceWithSink.IssueCopy(bookWithSink.Id, "R-202");
+    serviceWithSink.IssueCopy(bookWithSink.Id, "R-202", loanDays: loanDays);
 
     Console.WriteLine("\n=== Додаткове завдання 2: Action<string>");
     string csvPath = Path.Combine(AppContext.BaseDirectory, "data", "sample.csv");

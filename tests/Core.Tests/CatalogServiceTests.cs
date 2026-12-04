@@ -58,4 +58,18 @@ public class CatalogServiceTests
 
         Assert.Throws<DomainException>(() => service.ReturnCopy(copy.Id));
     }
+
+    [Fact] // lab 09: Library:LoanDays задає термін видачі
+    public void IssueCopy_UsesLoanDaysFromConfiguration()
+    {
+        var service = new LendingService(new InMemoryBookStore());
+        BookChangedEventArgs? captured = null;
+        service.Changed += (_, e) => captured = e;
+        var copy = service.AddBook("978-0451524935");
+
+        service.IssueCopy(copy.Id, "R-101", loanDays: 21);
+
+        Assert.NotNull(captured);
+        Assert.Equal(DateTime.Today.AddDays(21), captured!.DueDate);
+    }
 }

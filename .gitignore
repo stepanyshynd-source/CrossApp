@@ -3,6 +3,9 @@
 ##
 ## Get latest from `dotnet new gitignore`
 
+# Runtime catalog created by FileCatalogStore (lab 09)
+/data/items.json
+
 # dotenv files
 .env
 

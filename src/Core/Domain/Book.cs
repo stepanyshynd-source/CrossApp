@@ -1,4 +1,5 @@
 using System;
+using Core.Dto;
 
 namespace Core.Domain;
 
@@ -46,4 +47,18 @@ public sealed class Book
 
     public override string ToString() =>
         $"{Isbn} «{Title}» ({Author}, {Year}) [{Genre}] - примірників: {Copies}";
+
+    public BookDto ToDto() => new(Isbn, Isbn, Title, Year, Author, Copies, Genre);
+
+    public static Book FromDto(BookDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        return Create(
+            dto.Isbn,
+            dto.Title,
+            string.IsNullOrWhiteSpace(dto.Author) ? "Невідомий автор" : dto.Author,
+            dto.Year,
+            string.IsNullOrWhiteSpace(dto.Genre) ? "Невідомо" : dto.Genre,
+            dto.Copies);
+    }
 }

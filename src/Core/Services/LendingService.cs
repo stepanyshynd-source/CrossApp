@@ -31,12 +31,15 @@ public sealed class LendingService(IBookStore store, INotificationSink? sink = n
         return copy;
     }
 
-    public void IssueCopy(string id, string readerId = "R-001", DateTime? dueDate = null)
+    public void IssueCopy(string id, string readerId = "R-001", DateTime? dueDate = null, int loanDays = 14)
     {
+        if (loanDays <= 0)
+            throw new ArgumentOutOfRangeException(nameof(loanDays), loanDays, "Термін видачі має бути додатним.");
+
         var copy = _store.GetById(id) ?? throw new DomainException($"Немає запису з id={id}.");
         copy.Issue();
         _store.Update(copy);
-        dueDate ??= DateTime.Today.AddDays(14);
+        dueDate ??= DateTime.Today.AddDays(loanDays);
         OnChanged(copy, BookChangeKind.CopyIssued, readerId, dueDate);
     }
 

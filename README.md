@@ -139,3 +139,80 @@ dotnet run --project src/Cli -- import-stream data/sample.json --user-timeout-ms
 Загальне покриття `Core`: **27 % рядків, 22 % гілок** (net10.0).
 Повністю покриті: `DomainException`, `JsonBookImporter`, `LendingService`, `InMemoryBookStore`, `BookLine`, `EnumerableExtensions`.
 Непокриті: `SampleData`, `ReportService` (звіти на 18 книгах), `BookCsvImporter`, `FileBookStore`, `Loan`, `SampleData` — це компоненти, що використовуються лише через CLI-команди (`events`, `report-*`) і не потребують unit-тестів (їхня логіка перевіряється інтеграційно при запуску).
+
+### Шляхи, JSON, конфігурація, secrets (Лабораторна 9)
+
+Домен: **бібліотека** (видання: isbn, title, author, year, copies) + ключ `Library:LoanDays`.
+
+Порядок джерел конфігурації (пізніше перекриває раніше):
+
+`appsettings.json` → `appsettings.{Environment}.json` → user-secrets → змінні `CROSSAPP_*` → аргументи `--Ключ:Підключ=значення`.
+
+Профіль береться з `CROSSAPP_ENVIRONMENT` (за замовчуванням `Development`). Шлях до файлу даних завжди рахується від `AppContext.BaseDirectory`, тому запуск з кореня репозиторію і з `src/Cli` пише в той самий `bin/.../data/items.json`.
+
+#### Профілі
+
+| Профіль | Лог | Дані | Термін видачі |
+|---|---|---|---|
+| Development (`appsettings.Development.json`) | `Debug` | `data/items.json` відносно каталогу збірки | 14 днів |
+| Production (`appsettings.Production.json`) | `Warning` | той самий відносний шлях | 7 днів |
+
+#### Таблиця ключів
+
+| Ключ у JSON | Змінна середовища | Призначення | Де значення |
+|---|---|---|---|
+| `EnvironmentName` | `CROSSAPP_EnvironmentName` | Ім'я в опціях (профіль файлу — `CROSSAPP_ENVIRONMENT`) | `appsettings.json` |
+| `Storage:DataPath` | `CROSSAPP_Storage__DataPath` | Каталог JSON-каталогу | `appsettings.json` |
+| `Storage:FileName` | `CROSSAPP_Storage__FileName` | Ім'я файлу (`items.json`) | `appsettings.json` |
+| — | `CROSSAPP_DATA_PATH` | Просте перевизначення каталогу (перекриває `Storage:DataPath`) | лише env |
+| `Logging:MinimumLevel` | `CROSSAPP_Logging__MinimumLevel` | Мінімальний рівень логу | файл профілю |
+| `Library:LoanDays` | `CROSSAPP_Library__LoanDays` | Скільки днів тримають книгу | `appsettings.json` |
+| `Integration:ApiKey` | `CROSSAPP_Integration__ApiKey` | Навчальний secret | **лише** user-secrets або env |
+
+`Path.Combine` складає базовий каталог, `DataPath` і `FileName` без літералів `\` чи `/`, тож той самий код працює на Windows і macOS. Абсолютний `DataPath` (зокрема з `CROSSAPP_DATA_PATH`) використовується як є.
+
+Запис каталогу атомарний: `items.json.tmp` + `File.Move(..., overwrite: true)`. Кирилиця пишеться літерами, не `\uXXXX`, через `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`.
+
+#### Команди
+
+```bash
+dotnet run --project src/Cli -- export
+dotnet run --project src/Cli -- import
+dotnet run --project src/Cli -- config
+```
+
+`export` зберігає колекцію видань у JSON (якщо файл ще не існує — перші 3 видання з `SampleData`). `import` без шляху читає той самий файл конфігурації; зі шляхом `data/sample.json` працює асинхронний імпорт примірників з лабораторної 8.
+
+#### Приклади перевизначення
+
+PowerShell:
+
+```powershell
+$env:CROSSAPP_DATA_PATH = "$env:TEMP\crossapp-data"
+$env:CROSSAPP_Library__LoanDays = "21"
+dotnet run --project src/Cli -- export
+dotnet user-secrets list --project src/Cli
+```
+
+bash / zsh:
+
+```bash
+CROSSAPP_DATA_PATH=/tmp/crossapp-data CROSSAPP_Library__LoanDays=21 \
+  dotnet run --project src/Cli -- export
+
+# профіль Production
+CROSSAPP_ENVIRONMENT=Production dotnet run --project src/Cli -- config
+
+# аргумент командного рядка (останнє джерело)
+dotnet run --project src/Cli -- --Storage:DataPath=/tmp/cli-data export
+```
+
+User-secrets (значення не в Git):
+
+```bash
+dotnet user-secrets set "Integration:ApiKey" "local-dev-key" --project src/Cli
+dotnet user-secrets list --project src/Cli
+```
+
+На macOS файл секретів лежить у `~/.microsoft/usersecrets/<UserSecretsId>/secrets.json`. У консолі друкується лише факт наявності й довжина ключа.
+
