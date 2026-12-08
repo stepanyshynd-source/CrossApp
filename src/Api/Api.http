@@ -1,0 +1,66 @@
+@host = http://localhost:5080
+
+### Health
+GET {{host}}/health
+
+### 1. CREATE
+# @name create
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "978-966-03-4509-1", "isIssued": false }
+
+###
+@id = {{create.response.body.$.id}}
+
+### 2. READ one
+GET {{host}}/api/books/{{id}}
+
+### 3. READ list (пагінація + пошук)
+GET {{host}}/api/books?page=1&pageSize=20&search=978
+
+### 3b. фільтр: тільки доступні
+GET {{host}}/api/books?available=true
+
+### 4. UPDATE (валідний)
+PUT {{host}}/api/books/{{id}}
+Content-Type: application/json
+
+{ "isbn": "978-0-13-235088-4", "isIssued": false }
+
+### 4b. UPDATE з порожнім ISBN -> 400
+PUT {{host}}/api/books/{{id}}
+Content-Type: application/json
+
+{ "isbn": "", "isIssued": false }
+
+### Видача (перший раз 200)
+POST {{host}}/api/books/{{id}}/issue
+
+### Повторна видача -> 409
+POST {{host}}/api/books/{{id}}/issue
+
+### Повернення
+POST {{host}}/api/books/{{id}}/return
+
+### 5. DELETE -> 204
+DELETE {{host}}/api/books/{{id}}
+
+### GET після DELETE -> 404
+GET {{host}}/api/books/{{id}}
+
+### Валідація: порожній isbn -> 400
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "", "isIssued": false }
+
+### Кривий тип -> 400
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "978-1", "isIssued": "abc" }
+
+### Порожнє тіло -> 400
+POST {{host}}/api/books
+Content-Type: application/json
